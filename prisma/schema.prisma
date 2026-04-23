@@ -1,0 +1,185 @@
+// Event booking platform — PostgreSQL + Prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  ORGANIZER
+  STAFF
+}
+
+enum SeatStatus {
+  AVAILABLE
+  HELD
+  SOLD
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  CANCELED
+  REFUNDED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  role         UserRole @default(USER)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  eventsOrganized Event[]        @relation("Organizer")
+  seatHolds      SeatHold[]
+  orders         Order[]
+  checkInTickets Ticket[]       @relation("CheckedInBy")
+}
+
+model Event {
+  id            String   @id @default(cuid())
+  title         String
+  description   String   @default("")
+  imageUrl      String   @default("")
+  startsAt      DateTime
+  endsAt        DateTime
+  venueName     String
+  venueAddress  String   @default("")
+  /// JSON: { rows, cols, seatMeta?: Record<string, { section: string, tierId: string }> }
+  venueMapJson  String   @default("{}")
+  city          String   @default("")
+  category      String   @default("")
+  published     Boolean  @default(false)
+  organizerId   String
+  organizer     User     @relation("Organizer", fields: [organizerId], references: [id], onDelete: Cascade)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  tiers   TicketTier[]
+  seats   Seat[]
+  holds   SeatHold[]
+  orders  Order[]
+  tickets Ticket[]
+}
+
+model TicketTier {
+  id         String  @id @default(cuid())
+  eventId    String
+  event      Event   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  name       String
+  priceCents Int
+  color      String  @default("#6366f1")
+  /// Optional cap for GA; reserved seating uses seats linked to this tier
+  capacity   Int?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  seats   Seat[]
+  tickets Ticket[]
+
+  @@index([eventId])
+}
+
+model Seat {
+  id        String     @id @default(cuid())
+  eventId   String
+  event     Event      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  row       Int
+  col       Int
+  label     String
+  section   String
+  status    SeatStatus @default(AVAILABLE)
+  /// Optimistic lock for seat state transitions
+  version   Int        @default(0)
+  tierId    String
+  tier      TicketTier @relation(fields: [tierId], references: [id], onDelete: Cascade)
+  hold      SeatHold?
+  tickets   Ticket[]
+
+  @@unique([eventId, row, col])
+  @@index([eventId])
+  @@index([eventId, status])
+}
+
+/// Active hold with optimistic `version` for extend/release/confirm
+model SeatHold {
+  id         String   @id @default(cuid())
+  seatId     String   @unique
+  seat       Seat     @relation(fields: [seatId], references: [id], onDelete: Cascade)
+  eventId    String
+  event      Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  /// Anonymous browser session or logged-in user id
+  sessionKey String
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  expiresAt  DateTime
+  version    Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([eventId, expiresAt])
+  @@index([sessionKey])
+}
+
+model Order {
+  id                String      @id @default(cuid())
+  eventId           String
+  event             Event       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  userId            String
+  user              User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status            OrderStatus @default(PENDING)
+  totalCents        Int
+  stripeSessionId   String?     @unique
+  stripePaymentId   String?
+  /// Snapshot after payment for dashboard
+  currency          String      @default("usd")
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  items   OrderItem[]
+  tickets Ticket[]
+
+  @@index([eventId])
+  @@index([userId])
+}
+
+model OrderItem {
+  id         String   @id @default(cuid())
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tierId     String
+  seatId     String
+  /// Price at checkout time
+  priceCents Int
+  holdId     String? // optional link
+
+  @@index([orderId])
+}
+
+model Ticket {
+  id         String   @id @default(cuid())
+  eventId    String
+  event      Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tierId     String
+  tier       TicketTier @relation(fields: [tierId], references: [id], onDelete: Cascade)
+  seatId     String
+  seat       Seat     @relation(fields: [seatId], references: [id], onDelete: Cascade)
+  /// Opaque token for QR
+  qrToken    String   @unique
+  usedAt     DateTime?
+  checkedInById String?
+  checkedInBy  User?   @relation("CheckedInBy", fields: [checkedInById], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now())
+
+  @@index([eventId])
+  @@index([qrToken])
+  @@index([orderId])
+}
